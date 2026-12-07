@@ -14,14 +14,22 @@ local CFG = {
 }
 
 local Config = {
-    FarmTickets = false, FarmMode = "TP", FarmDelay = 0.2, SkyFarm = false, UnderMapFarm = false,
-    SkyY = 280, UnderMapY = -120, AntiNextbot = false, AntiDistance = 28, AutoRevive = false, Noclip = false,
-    FPS_RemoveTextures = false, FPS_HidePlayers = false, FPS_HideEffects = false, FPS_LowGFX = false, FPS_NoShadows = false, FPS_Fullbright = false,
+    FarmTickets = false, FarmMode = "TP", FarmDelay = 0.2, SafeFarmMode = "None", 
+    SkyY = 280, UnderMapY = -120, AntiNextbot = false, AntiDistance = 28, 
+    AutoRevive = false, Noclip = false,
+    FPS_RemoveTextures = false, FPS_HidePlayers = false, FPS_HideEffects = false, 
+    FPS_LowGFX = false, FPS_NoShadows = false, FPS_Fullbright = false,
+}
+
+-- Lưu trạng thái gốc để khôi phục
+local OriginalState = {
+    Textures = {}, Players = {}, Lighting = {}, Quality = nil
 }
 
 -- ==========================================
--- HÀM DÒ TÌM FOLDER
+-- HÀM DÒ TÌM FOLDER (CÓ CƠ CHẾ CHỜ)
 -- ==========================================
+local BotFolder, TicketsFolder
 local function findFolder(paths)
     for _, path in ipairs(paths) do
         local current = workspace
@@ -35,12 +43,16 @@ local function findFolder(paths)
     return nil
 end
 
-local BotFolder, TicketsFolder
-local function refreshFolders()
-    BotFolder = findFolder({{"Players"}, {"Game", "Players"}, {"Game", "Bots"}})
-    TicketsFolder = findFolder({{"Effects", "Tickets"}, {"Game", "Effects", "Tickets"}, {"Game", "Tickets"}})
-end
-refreshFolders()
+task.spawn(function()
+    while task.wait(2) do
+        if not BotFolder or not BotFolder.Parent then 
+            BotFolder = findFolder({{"Players"}, {"Game", "Players"}, {"Game", "Bots"}}) 
+        end
+        if not TicketsFolder or not TicketsFolder.Parent then 
+            TicketsFolder = findFolder({{"Effects", "Tickets"}, {"Game", "Effects", "Tickets"}, {"Game", "Tickets"}}) 
+        end
+    end
+end)
 
 local function getHRP()
     local char = P.Character
@@ -48,7 +60,7 @@ local function getHRP()
 end
 
 -- ==========================================
--- LOGIC FARM & SAFE PLATFORM
+-- LOGIC FARM VÉ & SAFE PLATFORM
 -- ==========================================
 local safePlatform = nil
 local isGoingToTicket = false
@@ -88,6 +100,12 @@ task.spawn(function()
         if not Config.FarmTickets or isGoingToTicket then continue end
         local hrp = getHRP()
         if not hrp then continue end
+        
+        -- Nếu bật SafeFarm mà chưa có Platform thì tạo
+        if Config.SafeFarmMode ~= "None" and not safePlatform then
+            createSafePlatform(Config.SafeFarmMode)
+        end
+
         local target = getClosestTicket(hrp)
         if target then
             isGoingToTicket = true
@@ -98,6 +116,8 @@ task.spawn(function()
                 tw:Play() tw.Completed:Wait()
             end
             task.wait(Config.FarmDelay)
+            
+            -- Trở về Platform an toàn nếu đang bật
             if safePlatform and safePlatform.Parent then hrp.CFrame = safePlatform.CFrame + Vector3.new(0, 3.5, 0) end
             isGoingToTicket = false
         end
@@ -105,7 +125,7 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- LOGIC ANTI NEXTBOT & REVIVE
+-- LOGIC ANTI NEXTBOT & AUTO REVIVE
 -- ==========================================
 task.spawn(function()
     while true do
@@ -129,15 +149,25 @@ task.spawn(function()
     while true do
         task.wait(0.5)
         if not Config.AutoRevive then continue end
-        local char = P.Character
-        if not char then continue end
-        for _, v in ipairs(char:GetDescendants()) do
-            if v:IsA("ProximityPrompt") and (v.ActionText:lower():find("revive") or v.Name:lower():find("revive")) then
-                local target = v.Parent; local hrp = getHRP()
-                if hrp and target then
-                    hrp.CFrame = target.CFrame * CFrame.new(0, 0, 3.5)
-                    task.wait(0.1); pcall(function() v:InputHoldBegin() end)
-                    task.wait(4.5); pcall(function() v:InputHoldEnd() end)
+        local hrp = getHRP()
+        if not hrp then continue end
+        
+        for _, plr in ipairs(game.Players:GetPlayers()) do
+            if plr ~= P and plr.Character then
+                local targetChar = plr.Character
+                local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
+                -- Tìm ProximityPrompt cứu hộ trên người đồng đội
+                for _, v in ipairs(targetChar:GetDescendants()) do
+                    if v:IsA("ProximityPrompt") and (v.ActionText:lower():find("revive") or v.Name:lower():find("revive") or v.ActionText:lower():find("help")) then
+                        if targetRoot then
+                            hrp.CFrame = targetRoot.CFrame * CFrame.new(0, 0, 3.5)
+                            task.wait(0.1)
+                            pcall(function() v:InputHoldBegin() end)
+                            task.wait(4.5)
+                            pcall(function() v:InputHoldEnd() end)
+                            task.wait(1)
+                        end
+                    end
                 end
             end
         end
@@ -145,33 +175,83 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- LOGIC FPS BOOST
+-- LOGIC FPS BOOST (CÓ THỂ KHÔI PHỤC)
 -- ==========================================
 local function setFPSBoost()
+    -- Xoá Texture / Decal
     if Config.FPS_RemoveTextures then
         for _, v in ipairs(workspace:GetDescendants()) do
-            if v:IsA("Texture") or v:IsA("Decal") then pcall(function() v.Transparency = 1 end) end
-            if v:IsA("MeshPart") then pcall(function() v.TextureID = "" end) end
+            if (v:IsA("Texture") or v:IsA("Decal")) and v.Transparency < 1 then 
+                OriginalState.Textures[v] = v.Transparency
+                pcall(function() v.Transparency = 1 end) 
+            end
+            if v:IsA("MeshPart") and v.TextureID ~= "" then
+                OriginalState.Textures[v] = v.TextureID
+                pcall(function() v.TextureID = "" end)
+            end
+        end
+    else
+        for obj, val in pairs(OriginalState.Textures) do
+            if obj and obj.Parent then
+                if type(val) == "number" then pcall(function() obj.Transparency = val end)
+                else pcall(function() obj.TextureID = val end) end
+            end
+        end
+        table.clear(OriginalState.Textures)
+    end
+
+    -- Ẩn hiệu ứng (Particles)
+    for _, v in ipairs(workspace:GetDescendants()) do
+        if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") then
+            if Config.FPS_HideEffects then
+                OriginalState.Players[v] = v.Enabled
+                v.Enabled = false
+            else
+                if OriginalState.Players[v] ~= nil then v.Enabled = OriginalState.Players[v] end
+            end
         end
     end
-    if Config.FPS_HideEffects then
-        for _, v in ipairs(workspace:GetDescendants()) do
-            if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") then v.Enabled = false end
-        end
-    end
-    if Config.FPS_HidePlayers then
-        for _, plr in ipairs(game.Players:GetPlayers()) do
-            if plr ~= P and plr.Character then
-                for _, part in ipairs(plr.Character:GetDescendants()) do
-                    if part:IsA("BasePart") or part:IsA("Decal") then part.LocalTransparencyModifier = 1 end
+
+    -- Ẩn người chơi
+    for _, plr in ipairs(game.Players:GetPlayers()) do
+        if plr ~= P and plr.Character then
+            for _, part in ipairs(plr.Character:GetDescendants()) do
+                if part:IsA("BasePart") or part:IsA("Decal") then
+                    if Config.FPS_HidePlayers then
+                        part.LocalTransparencyModifier = 1
+                    else
+                        part.LocalTransparencyModifier = 0
+                    end
                 end
             end
         end
     end
-    if Config.FPS_LowGFX then pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end) end
-    if Config.FPS_NoShadows then Lighting.GlobalShadows = false end
+
+    -- Đồ họa & Ánh sáng
+    if Config.FPS_LowGFX then 
+        pcall(function() 
+            if not OriginalState.Quality then OriginalState.Quality = settings().Rendering.QualityLevel end
+            settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 
+        end) 
+    else
+        pcall(function() if OriginalState.Quality then settings().Rendering.QualityLevel = OriginalState.Quality end end)
+    end
+
+    if Config.FPS_NoShadows then Lighting.GlobalShadows = false else Lighting.GlobalShadows = true end
+    
     if Config.FPS_Fullbright then
+        if not OriginalState.Lighting.Brightness then
+            OriginalState.Lighting.Brightness = Lighting.Brightness
+            OriginalState.Lighting.ClockTime = Lighting.ClockTime
+            OriginalState.Lighting.FogEnd = Lighting.FogEnd
+            OriginalState.Lighting.OutdoorAmbient = Lighting.OutdoorAmbient
+        end
         Lighting.Brightness = 2; Lighting.ClockTime = 14; Lighting.FogEnd = 100000; Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
+    else
+        if OriginalState.Lighting.Brightness then
+            Lighting.Brightness = OriginalState.Lighting.Brightness; Lighting.ClockTime = OriginalState.Lighting.ClockTime
+            Lighting.FogEnd = OriginalState.Lighting.FogEnd; Lighting.OutdoorAmbient = OriginalState.Lighting.OutdoorAmbient
+        end
     end
 end
 
@@ -249,7 +329,7 @@ local function startMain()
         end
     end
 
-    local tabMain, tabFarm, tabCombat, tabFPS, tabMap = createTab("Chức năng", 0), createTab("Farm Vé", 1), createTab("Chiến đấu", 2), createTab("FPS Boost", 3), createTab("Bản đồ", 4)
+    local tabMain, tabFarm, tabCombat, tabFPS = createTab("Chức năng", 0), createTab("Farm Vé", 1), createTab("Chiến đấu", 2), createTab("FPS Boost", 3)
     switchTab(1); for i, tab in ipairs(tabs) do tab.btn.MouseButton1Click:Connect(function() switchTab(i) end) end
 
     local function createButton(parent, text, callback)
@@ -272,12 +352,6 @@ local function startMain()
             else TS:Create(switchBg, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(60, 60, 60)}):Play(); TS:Create(knob, TweenInfo.new(0.15), {Position = UDim2.new(0, 2, 0.5, 0), BackgroundColor3 = C_Accent}):Play() end
             if callback then callback(state) end
         end); return f
-    end
-
-    local function createTextBox(parent, placeholder, default)
-        local f = mk("Frame", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = C_Item, LayoutOrder = #parent:GetChildren()}, parent)
-        mk("UICorner", {CornerRadius = UDim.new(0.1, 0)}, f); local tb = mk("TextBox", {Size = UDim2.new(1, -20, 1, -10), Position = UDim2.new(0, 10, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), BackgroundColor3 = Color3.fromRGB(10, 10, 10), Text = default, PlaceholderText = placeholder, TextColor3 = C_Text, Font = Enum.Font.Code, TextSize = 12, ClearTextOnFocus = false}, f)
-        mk("UICorner", {CornerRadius = UDim.new(0.1, 0)}, tb); return tb
     end
 
     -- Kéo thả Menu
@@ -310,49 +384,4 @@ local function startMain()
     mk("UICorner", {CornerRadius = UDim.new(0.5, 0)}, floatLagBtn); mk("UIStroke", {Color = C_Accent, Thickness = 2}, floatLagBtn)
     local flDrag, flStart, flPos
     floatLagBtn.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then flDrag, flStart, flPos = true, input.Position, floatLagBtn.Position end end)
-    floatLagBtn.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then flDrag = false end end)
-    UIS.InputChanged:Connect(function(input) if flDrag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then local d = input.Position - flStart; floatLagBtn.Position = UDim2.new(flPos.X.Scale, flPos.X.Offset + d.X, flPos.Y.Scale, flPos.Y.Offset + d.Y) end end)
-    floatLagBtn.MouseButton1Click:Connect(function() if not freezing then doFreeze() end end)
-
-    -- Noclip
-    RS.Stepped:Connect(function() if Config.Noclip and P.Character then for _, part in ipairs(P.Character:GetDescendants()) do if part:IsA("BasePart") then part.CanCollide = false end end end end)
-
-    -- Load Fake Map
-    local function loadFakeMap(mapId)
-        if not mapId or mapId == "" then return end; local char = P.Character; local root = char and char:FindFirstChild("HumanoidRootPart"); if not root then return end
-        root.Anchored = true; local originalPos = root.Position; root.CFrame = CFrame.new(root.Position.X, 5000, root.Position.Z)
-        task.spawn(function()
-            local success, objs = pcall(function() return game:GetObjects("rbxassetid://" .. mapId) end)
-            if success and objs[1] then
-                local map = objs[1]; map.Parent = workspace; task.wait(1); local targetPart = map:FindFirstChildWhichIsA("BasePart", true)
-                if targetPart then root.CFrame = targetPart.CFrame + Vector3.new(0, 5, 0) else root.CFrame = CFrame.new(0, 10, 0) end
-            else root.CFrame = CFrame.new(originalPos) end; root.Anchored = false
-        end)
-    end
-
-    -- GẮN SỰ KIỆN UI
-    createButton(tabMain, "⚡ KÍCH HOẠT FREEZE (LAG)", doFreeze)
-    createToggle(tabMain, "Bật Nút Lag Nổi", false, function(state) floatLagBtn.Visible = state end)
-    
-    createToggle(tabFarm, "Auto Farm Tickets", false, function(state) Config.FarmTickets = state end)
-    createToggle(tabFarm, "Sky Farm (Trên Trời)", false, function(state) Config.SkyFarm = state; if state then createSafePlatform("sky") else destroySafePlatform() end end)
-    createToggle(tabFarm, "Under Map Farm (Dưới Đất)", false, function(state) Config.UnderMapFarm = state; if state then createSafePlatform("under") else destroySafePlatform() end end)
-
-    createToggle(tabCombat, "Anti Nextbot", false, function(state) Config.AntiNextbot = state end)
-    createToggle(tabCombat, "Auto Revive (Cứu Team)", false, function(state) Config.AutoRevive = state end)
-    createToggle(tabCombat, "Noclip (Xuyên Tường)", false, function(state) Config.Noclip = state end)
-
-    createToggle(tabFPS, "Tối Ưu Textures", false, function(state) Config.FPS_RemoveTextures = state; setFPSBoost() end)
-    createToggle(tabFPS, "Ẩn Hiệu Ứng", false, function(state) Config.FPS_HideEffects = state; setFPSBoost() end)
-    createToggle(tabFPS, "Ẩn Người Chơi Khác", false, function(state) Config.FPS_HidePlayers = state; setFPSBoost() end)
-    createToggle(tabFPS, "Low GFX (Đồ Họa Thấp)", false, function(state) Config.FPS_LowGFX = state; setFPSBoost() end)
-    createToggle(tabFPS, "Tắt Bóng (Shadow)", false, function(state) Config.FPS_NoShadows = state; setFPSBoost() end)
-    createToggle(tabFPS, "Fullbright", false, function(state) Config.FPS_Fullbright = state; setFPSBoost() end)
-
-    local mapIdBox = createTextBox(tabMap, "Nhập Map ID...", "13336839729")
-    createButton(tabMap, "🏗️ Load Fake Map", function() loadFakeMap(mapIdBox.Text) end)
-
-    toggleMenu(true)
-end
-
-startMain()
+    floatLagBtn.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then flDrag = false
